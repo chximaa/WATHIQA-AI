@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owns(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    match /users/{uid}/analysis_history/{id} {
+      allow read, delete: if owns(uid);
+      allow create: if owns(uid) && validHistory();
+    }
+
+    function validHistory() {
+      let item = request.resource.data;
+      return item.keys().hasAll(['createdAt', 'source', 'task'])
+        && item.keys().hasOnly(['createdAt', 'source', 'task'])
+        && item.createdAt is timestamp
+        && item.createdAt == request.time
+        && item.source in ['on_device', 'in_cloud']
+        && item.task in ['summary', 'detailed', 'simple', 'technical', 'terms', 'examples', 'rewrite', 'facts', 'checklist', 'question'];
+    }
+  }
+}

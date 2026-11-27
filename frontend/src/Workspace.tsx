@@ -1,0 +1,737 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import {
+  Activity,
+  ChevronRight,
+  CloudOff,
+  FilePlus2,
+  FileText,
+  Files,
+  GitCompareArrows,
+  History,
+  LayoutGrid,
+  LockKeyhole,
+  Menu,
+  Moon,
+  Plus,
+  RefreshCw,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Trash2,
+  UploadCloud,
+  X,
+} from 'lucide-react'
+import { Link, NavLink, Route, Routes, useLocation, useParams } from 'react-router'
+import { Brand } from './components/Brand'
+import { Button } from './components/ui/button'
+import { Account } from './Account'
+import { Assistant, useAiAvailability } from './Assistant'
+import { useAccount } from './useAccount'
+import { firebase, cloudFeatureEnabled } from './firebase'
+import { executionLabels, useHistory } from './history'
+import type { Entry } from './history'
+import type { Availability } from './hybridAI'
+import { HistoryControls, HistoryView } from './HistoryView'
+import { tasks } from './aiPrompt'
+import { ComparisonWorkspace, ServerActivity, ServerExtraction } from './DocumentTools'
+import { formatSize } from './documents'
+import type { StoredDocument } from './documents'
+import { useApiHealth, useDocuments } from './useWorkspace'
+import type { Connection } from './useWorkspace'
+
+const navigation = [
+  { path: '/app', label: 'Dashboard', icon: LayoutGrid },
+  { path: '/app/documents', label: 'My Documents', icon: Files },
+  { path: '/app/assistant', label: 'AI Assistant', icon: Sparkles },
+  { path: '/app/compare', label: 'Compare Documents', icon: GitCompareArrows },
+  { path: '/app/history', label: 'History', icon: History },
+  { path: '/app/privacy', label: 'Privacy Center', icon: ShieldCheck },
+  { path: '/app/settings', label: 'Settings', icon: Settings2 },
+]
+
+const connectionLabels: Record<Connection, string> = {
+  checking: 'Checking connection',
+  connected: 'Connected',
+  unavailable: 'API unreachable',
+  offline: 'Offline',
+}
+
+type Library = ReturnType<typeof useDocuments>
+
+interface WorkspaceProps {
+  theme: 'light' | 'dark'
+  toggleTheme: () => void
+}
+
+function UploadPanel({ library }: { library: Library }) {
+  const [dragging, setDragging] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
+  const title = useId()
+
+  return (
+    <section className="panel upload-panel" aria-labelledby={title}>
+      <div className="panel-heading">
+        <h2 id={title}>Upload a document</h2>
+        <span className="mini-tag">
+          <LockKeyhole size={13} /> Browser storage
+        </span>
+      </div>
+      <div
+        className={`drop-zone ${dragging ? 'dragging' : ''}`}
+        onDragOver={(event) => {
+          event.preventDefault()
+          if (!library.busy) setDragging(true)
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false)
+        }}
+        onDrop={(event) => {
+          event.preventDefault()
+          setDragging(false)
+          const file = event.dataTransfer.files[0]
+          if (file && !library.busy) void library.add(file)
+        }}
+      >
+        <span className="upload-icon">
+          <UploadCloud size={27} />
+        </span>
+        <p className="drop-title">Drag and drop a PDF here</p>
+        <p className="drop-note">PDF files up to 20 MB</p>
+        <Button onClick={() => picker.current?.click()} disabled={library.busy}>
+          <Plus size={17} /> Browse files
+        </Button>
+        <input
+          ref={picker}
+          type="file"
+          hidden
+          accept=".pdf,application/pdf"
+          aria-label="Upload PDF"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file && !library.busy) void library.add(file)
+          }}
+        />
+      </div>
+    </section>
+  )
+}
+
+function DocumentList({ library, recent = false }: { library: Library; recent?: boolean }) {
+  const title = useId()
+  const items = recent ? library.documents.slice(0, 5) : library.documents
+
+  return (
+    <section className="panel documents-panel" aria-labelledby={title}>
+      <div className="panel-heading">
+        <h2 id={title}>{recent ? 'Recent documents' : 'Document library'}</h2>
+        {recent && (
+          <Link className="text-link" to="/app/documents">
+            View all <ChevronRight size={16} />
+          </Link>
+        )}
+      </div>
+      {library.loading ? (
+        <p className="empty-state">Loading your library…</p>
+      ) : items.length === 0 ? (
+        <div className="empty-state">
+          <span className="empty-icon">
+            <Files size={22} />
+          </span>
+          <div>
+            <p>Nothing here yet</p>
+            <small>Upload a PDF to start your library.</small>
+          </div>
+        </div>
+      ) : (
+        <ul className="document-list">
+          {items.map((item) => (
+            <li key={item.id}>
+              <Link to={`/app/documents/${item.id}`} className="document-link">
+                <span className="file-icon">
+                  <FileText size={20} />
+                </span>
+                <span>
+                  <strong>{item.name}</strong>
+                  <small>
+                    {formatSize(item.size)} · {new Date(item.addedAt).toLocaleDateString()}
+                  </small>
+                </span>
+              </Link>
+              <Button
+                variant="ghost"
+                disabled={library.busy}
+                aria-label={`Delete ${item.name}`}
+                onClick={() => void library.remove(item.id)}
+              >
+                <Trash2 size={17} />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+interface SystemStatus {
+  connection: Connection
+  retry: () => void
+  availability?: Availability
+  last?: Entry
+}
+
+function SystemPanel({ connection, retry, availability, last }: SystemStatus) {
+  const modelStatus = !firebase
+    ? 'Unavailable'
+    : !availability
+      ? 'Checking availability'
+      : availability === 'available'
+        ? 'Chrome model ready'
+        : availability === 'downloadable' || availability === 'downloading'
+          ? 'Model download needed'
+          : 'No Chrome model'
+  return (
+    <section className="panel system-panel" aria-label="System status">
+      <div className="panel-heading">
+        <h2>System status</h2>
+        <Activity size={19} />
+      </div>
+      <div className="system-row">
+        <span className="status-icon muted">
+          <Sparkles size={19} />
+        </span>
+        <div>
+          <strong>Hybrid AI</strong>
+          <span>{modelStatus}</span>
+        </div>
+        {last && (
+          <span className="status-pill neutral" title="Most recent analysis">
+            {executionLabels[last.source]}
+          </span>
+        )}
+      </div>
+      <div className="system-row">
+        <span className="status-icon blue">
+          <Activity size={19} />
+        </span>
+        <div>
+          <strong>Python API</strong>
+          <span role="status">
+            <i className={connection === 'connected' ? 'dot dot-green' : 'dot'} />{' '}
+            {connectionLabels[connection]}
+          </span>
+        </div>
+        <Button
+          variant="ghost"
+          aria-label="Refresh API status"
+          onClick={retry}
+          disabled={connection === 'checking'}
+        >
+          <RefreshCw size={16} />
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+function Dashboard({
+  library,
+  history,
+  ...system
+}: SystemStatus & { library: Library; history: ReturnType<typeof useHistory> }) {
+  return (
+    <>
+      <section className="workspace-hero">
+        <div>
+          <span className="eyebrow">
+            <span /> DOCUMENT WORKSPACE
+          </span>
+          <h1>Welcome to WATHIQA AI</h1>
+          <p>
+            Bring your PDFs together in a private workspace.
+            <br className="desktop-br" /> Add a document to get started.
+          </p>
+        </div>
+        <div className="workspace-art" aria-hidden="true">
+          <span className="workspace-ring ring-first" />
+          <span className="workspace-ring ring-second" />
+          <span className="workspace-ring ring-third" />
+          <span className="workspace-ring ring-fourth" />
+          <span className="workspace-art-file">
+            <FileText size={66} strokeWidth={1.3} />
+          </span>
+          <span className="workspace-art-lock">
+            <ShieldCheck size={25} />
+          </span>
+        </div>
+      </section>
+      <div className="dashboard-grid">
+        <UploadPanel library={library} />
+        <SystemPanel {...system} />
+        <DocumentList library={library} recent />
+        <section className="panel activity-panel">
+          <div className="panel-heading">
+            <h2>Workspace overview</h2>
+            <LayoutGrid size={18} />
+          </div>
+          <div className="activity-count">
+            <span className="status-icon blue">
+              <Files size={19} />
+            </span>
+            <div>
+              <strong>{library.loading ? '…' : library.documents.length}</strong>
+              <span>PDFs saved in this browser</span>
+            </div>
+          </div>
+          <div className="activity-count">
+            <span className="status-icon blue">
+              <Sparkles size={19} />
+            </span>
+            <div>
+              <strong>{history.loading ? '…' : history.entries.length}</strong>
+              <span>Analyses saved in this browser</span>
+            </div>
+          </div>
+          {history.entries[0] && (
+            <Link className="text-link" to="/app/history">
+              Latest: {tasks[history.entries[0].task].label} <ChevronRight size={16} />
+            </Link>
+          )}
+          <Link className="text-link" to="/app/assistant">
+            Analyze a PDF <ChevronRight size={16} />
+          </Link>
+        </section>
+        <ServerActivity />
+      </div>
+    </>
+  )
+}
+
+function DocumentPreview({ library }: { library: Library }) {
+  const { id } = useParams()
+  const document = library.documents.find((item) => item.id === id)
+  const [preview, setPreview] = useState<{ file: StoredDocument; url: string }>()
+
+  useEffect(() => {
+    if (!document) return
+    const url = URL.createObjectURL(document.pdf)
+    setPreview({ file: document, url })
+    return () => URL.revokeObjectURL(url)
+  }, [document])
+
+  if (library.loading) return <p>Loading document…</p>
+  if (!document)
+    return (
+      <PageCard
+        icon={Files}
+        title="Document unavailable"
+        description="This PDF could not be found in this browser."
+      />
+    )
+  const url = preview?.file === document ? preview.url : undefined
+
+  return (
+    <>
+      <PageHeading
+        title={document.name}
+        description={`${formatSize(document.size)} · Stored in this browser`}
+      />
+      {url && (
+        <section className="panel preview-panel">
+          <div className="panel-heading">
+            <h2>PDF preview</h2>
+            <div className="preview-actions">
+              <Link className="text-link" to={`/app/assistant/${document.id}`}>
+                Analyze PDF
+              </Link>
+              <a className="text-link" href={url} download={document.name}>
+                Download PDF
+              </a>
+            </div>
+          </div>
+          <iframe title={`PDF preview of ${document.name}`} src={url} />
+        </section>
+      )}
+      <ServerExtraction key={document.id} item={document} />
+    </>
+  )
+}
+
+function PageHeading({ title, description }: { title: string; description: string }) {
+  return (
+    <header className="page-heading">
+      <h1>{title}</h1>
+      <p>{description}</p>
+    </header>
+  )
+}
+
+function PageCard({
+  icon: Icon,
+  title,
+  description,
+}: {
+  icon: typeof Files
+  title: string
+  description: string
+}) {
+  return (
+    <>
+      <PageHeading title={title} description={description} />
+      <section className="panel placeholder-panel">
+        <span className="upload-icon">
+          <Icon size={25} />
+        </span>
+        <Link className="button button-secondary" to="/app/documents">
+          Open document library
+        </Link>
+      </section>
+    </>
+  )
+}
+
+function Privacy({
+  library,
+  history,
+  blocked,
+  setBlocked,
+  uid,
+}: {
+  library: Library
+  history: ReturnType<typeof useHistory>
+  blocked: boolean
+  setBlocked: (value: boolean) => void
+  uid?: string
+}) {
+  const [confirmClear, setConfirmClear] = useState(false)
+  return (
+    <>
+      <PageHeading
+        title="Privacy Center"
+        description="See where your PDFs are stored and manage the copies on this device."
+      />
+      <div className="privacy-grid">
+        <section className="panel detail-panel">
+          <span className="feature-icon">
+            <LockKeyhole size={22} />
+          </span>
+          <h2>Browser storage</h2>
+          <p>
+            PDFs are saved in IndexedDB for this site. Anyone with access to this browser profile can access
+            the same library.
+          </p>
+          <Link className="text-link" to="/app/documents">
+            Manage individual PDFs <ChevronRight size={16} />
+          </Link>
+        </section>
+        <section className="panel detail-panel">
+          <span className="feature-icon">
+            <CloudOff size={22} />
+          </span>
+          <h2>AI processing</h2>
+          <p>
+            On-device AI processes selected text in Chrome. A cloud run sends selected excerpts and your
+            question to Firebase AI Logic after you approve that request.
+          </p>
+          <label className="consent-box privacy-switch">
+            <input type="checkbox" checked={blocked} onChange={(event) => setBlocked(event.target.checked)} />
+            <span>Block cloud AI on this browser</span>
+          </label>
+          {history.entries[0] && <p>Latest execution: {executionLabels[history.entries[0].source]}.</p>}
+        </section>
+      </div>
+      <section className="panel detail-panel storage-actions">
+        <h2>Clear document library</h2>
+        <p>Remove every PDF saved to this workspace in this browser. Saved analyses can be cleared below.</p>
+        {confirmClear ? (
+          <div className="inline-actions" role="group" aria-label="Confirm library deletion">
+            <Button
+              className="danger-button"
+              disabled={library.busy}
+              onClick={async () => {
+                await library.clear()
+                setConfirmClear(false)
+              }}
+            >
+              Delete all PDFs
+            </Button>
+            <Button variant="secondary" onClick={() => setConfirmClear(false)}>
+              Cancel
+            </Button>
+          </div>
+        ) : (
+          <Button
+            variant="secondary"
+            disabled={library.documents.length === 0 || library.busy}
+            onClick={() => setConfirmClear(true)}
+          >
+            <Trash2 size={16} /> Clear library
+          </Button>
+        )}
+      </section>
+      <HistoryControls key={uid ?? 'guest'} history={history} uid={uid} />
+    </>
+  )
+}
+
+function AssistantRoute({ settings }: { settings: Parameters<typeof Assistant>[0] }) {
+  const { documentId } = useParams()
+  return (
+    <Assistant
+      key={`${settings.uid ?? 'guest'}-${documentId ?? 'select'}`}
+      {...settings}
+      initialId={documentId}
+    />
+  )
+}
+
+export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
+  const library = useDocuments()
+  const { connection, retry } = useApiHealth()
+  const account = useAccount()
+  const history = useHistory()
+  const local = useAiAvailability()
+  const uid = account.user?.uid
+  const [remoteCloud, setRemoteCloud] = useState(false)
+  const [blocked, setBlocked] = useState(() => {
+    try {
+      return localStorage.getItem('wathiqa-cloud-blocked') === 'true'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    if (!firebase || !uid) return
+    let active = true
+    const app = firebase.app
+    const check = () => {
+      void cloudFeatureEnabled(app)
+        .then((value) => {
+          if (active) setRemoteCloud(value)
+        })
+        .catch(() => {
+          if (active) setRemoteCloud(false)
+        })
+    }
+    check()
+    window.addEventListener('online', check)
+    return () => {
+      active = false
+      window.removeEventListener('online', check)
+    }
+  }, [uid])
+  useEffect(() => {
+    try {
+      localStorage.setItem('wathiqa-cloud-blocked', String(blocked))
+    } catch {
+      /* session only */
+    }
+  }, [blocked])
+  const settings = {
+    documents: library.documents,
+    uid,
+    cloudEnabled: !blocked && remoteCloud,
+    local,
+    addHistory: history.add,
+  }
+  const [navigationOpen, setNavigationOpen] = useState(false)
+  const { pathname } = useLocation()
+  const activePage = navigation.find(
+    ({ path }) => pathname === path || (path !== '/app' && pathname.startsWith(path + '/')),
+  )
+  const pageLabel = activePage?.label ?? 'Workspace'
+  const ThemeIcon = theme === 'light' ? Moon : Sun
+  const MenuIcon = navigationOpen ? X : Menu
+
+  useEffect(() => {
+    document.title = `${pageLabel} — WATHIQA AI`
+  }, [pageLabel])
+
+  return (
+    <div className="workspace">
+      <a className="skip-link" href="#workspace-content">
+        Skip to content
+      </a>
+      <aside className={`sidebar ${navigationOpen ? 'nav-open' : ''}`} id="workspace-nav">
+        <Brand />
+        <nav aria-label="Workspace navigation">
+          <div className="nav-group">
+            <p>WORKSPACE</p>
+            {navigation.slice(0, 5).map(({ path, label, icon: Icon }) => (
+              <NavLink key={path} to={path} end={path === '/app'} onClick={() => setNavigationOpen(false)}>
+                <Icon size={19} /> {label}
+              </NavLink>
+            ))}
+          </div>
+          <div className="nav-group">
+            <p>PREFERENCES</p>
+            {navigation.slice(5).map(({ path, label, icon: Icon }) => (
+              <NavLink key={path} to={path} onClick={() => setNavigationOpen(false)}>
+                <Icon size={19} /> {label}
+              </NavLink>
+            ))}
+          </div>
+        </nav>
+        <Link className="sidebar-footer" to="/app/privacy">
+          <span className="feature-icon">
+            <ShieldCheck size={19} />
+          </span>
+          <span>
+            <strong>Private workspace</strong>
+            <small>PDFs stay in this browser</small>
+          </span>
+        </Link>
+      </aside>
+      <div className="workspace-body">
+        <header className="topbar">
+          <div className="breadcrumbs">
+            <Button
+              className="menu-toggle"
+              variant="ghost"
+              aria-label={navigationOpen ? 'Close navigation' : 'Open navigation'}
+              aria-expanded={navigationOpen}
+              aria-controls="workspace-nav"
+              onClick={() => setNavigationOpen(!navigationOpen)}
+            >
+              <MenuIcon size={21} />
+            </Button>
+            <span className="breadcrumb-root">Workspace</span>
+            <ChevronRight className="breadcrumb-root" size={15} />
+            <strong>{pageLabel}</strong>
+          </div>
+          <div className="topbar-actions">
+            {connection === 'offline' && (
+              <span className="mini-tag" role="status">
+                Offline
+              </span>
+            )}
+            <Button
+              variant="ghost"
+              className="theme-toggle"
+              aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+              onClick={toggleTheme}
+            >
+              <ThemeIcon size={20} />
+            </Button>
+          </div>
+        </header>
+        <main id="workspace-content" className="workspace-content">
+          {library.error && (
+            <div className="error-message" role="alert">
+              {library.error}
+            </div>
+          )}
+          <Routes>
+            <Route
+              index
+              element={
+                <Dashboard
+                  library={library}
+                  history={history}
+                  connection={connection}
+                  retry={retry}
+                  availability={local.availability}
+                  last={history.entries[0]}
+                />
+              }
+            />
+            <Route
+              path="documents"
+              element={
+                <>
+                  <PageHeading
+                    title="My Documents"
+                    description="Add PDFs to your library and open them on this device."
+                  />
+                  <div className="stack">
+                    <UploadPanel library={library} />
+                    <DocumentList library={library} />
+                  </div>
+                </>
+              }
+            />
+            <Route path="documents/:id" element={<DocumentPreview library={library} />} />
+            <Route
+              path="assistant/:documentId?"
+              element={
+                <>
+                  <PageHeading
+                    title="AI Assistant"
+                    description="Summarize, explain, or ask questions about selectable PDF text."
+                  />
+                  <AssistantRoute settings={settings} />
+                </>
+              }
+            />
+            <Route
+              path="compare"
+              element={
+                <>
+                  <PageHeading
+                    title="Compare Documents"
+                    description="Review added, removed, and revised text blocks."
+                  />
+                  <ComparisonWorkspace documents={library.documents} />
+                </>
+              }
+            />
+            <Route
+              path="history"
+              element={
+                <>
+                  <PageHeading
+                    title="History"
+                    description="Review results and their reported execution source."
+                  />
+                  <HistoryView key={uid ?? 'guest'} history={history} uid={uid} />
+                </>
+              }
+            />
+            <Route
+              path="privacy"
+              element={
+                <Privacy
+                  library={library}
+                  history={history}
+                  blocked={blocked}
+                  setBlocked={setBlocked}
+                  uid={uid}
+                />
+              }
+            />
+            <Route
+              path="settings"
+              element={
+                <>
+                  <PageHeading title="Settings" description="Set the appearance of this workspace." />
+                  <div className="stack">
+                    <section className="panel detail-panel">
+                      <h2>Appearance</h2>
+                      <p>Current theme: {theme}.</p>
+                      <Button variant="secondary" onClick={toggleTheme}>
+                        <ThemeIcon size={17} /> Switch theme
+                      </Button>
+                    </section>
+                    <Account account={account} />
+                  </div>
+                </>
+              }
+            />
+            <Route
+              path="*"
+              element={
+                <PageCard
+                  icon={FilePlus2}
+                  title="Page unavailable"
+                  description="Choose a workspace page from the navigation menu."
+                />
+              }
+            />
+          </Routes>
+        </main>
+      </div>
+    </div>
+  )
+}
