@@ -4,7 +4,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN --mount=type=secret,id=package_ca \
     if [ -f /run/secrets/package_ca ]; then export PIP_CERT=/run/secrets/package_ca; fi; \
-    python -m pip install -r requirements.txt
+    python -m pip install --upgrade pip==26.3 && python -m pip install -r requirements.txt
 COPY --chown=10001:10001 app ./app
 USER 10001:10001
 EXPOSE 8080

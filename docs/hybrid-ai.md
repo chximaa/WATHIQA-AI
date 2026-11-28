@@ -1,24 +1,18 @@
 # Hybrid inference
 
-WATHIQA uses Firebase JS SDK 13.4 and imports `getAI`, `GoogleAIBackend`, `getGenerativeModel`, `InferenceMode`, and `InferenceSource` from `firebase/ai`. The installed SDK calls Chrome for eligible on-device inference. The application checks `LanguageModel.availability` with text input and output before choosing a request mode. The model preparation button calls `initializeDeviceModel` after a user interaction, and document tasks call `generateContent` with a bounded text prompt.
+WATHIQA routes one analysis request to one engine. Chrome's native Prompt API handles on-device execution, including guest mode. The official Firebase AI Logic Web SDK handles cloud execution with the Gemini Developer API provider and the configured `gemini-3.5-flash-lite` model.
 
-| User and runtime state | SDK mode |
+| Selection | Behavior |
 | --- | --- |
-| Compatible request without cloud consent and a usable Chrome model | `ONLY_ON_DEVICE` |
-| Compatible request with per-request cloud consent, signed-in session, online browser, and cloud processing enabled | `PREFER_ON_DEVICE` |
-| Detailed summary or user selects cloud, with the same cloud requirements | `ONLY_IN_CLOUD` |
-| No authorized execution path | Explain what is unavailable and let the user change the request |
+| On-device only | Runs through the Chrome Prompt API after the installed text model reports availability. |
+| On-device first | Chooses the installed Chrome model when available. Without one, the router can choose cloud before dispatch only after per-request consent, sign-in, App Check and the privacy checks. |
+| Cloud only | Uses `ONLY_IN_CLOUD` after the same authorization checks. |
+| Local error or cancellation | The local session is released. A new cloud run requires a separate approved request. |
 
-Before an authorized request can use the cloud, the app obtains an App Check token and checks the active Firebase identity. If attestation fails in the hybrid case and Chrome reports an installed model, the app can use on-device-only mode. The app labels a completed result from the SDK's `response.inferenceSource`. The source is separate from the browser's readiness signal. A cancelled or failed request produces no success badge.
+For model setup, the app uses Chrome's `LanguageModel.availability`, `create`, and `downloadprogress`. Local analysis uses a session for a single prompt, checks the context budget when Chrome exposes it, passes the abort signal, and destroys the session after use. Cloud analysis uses `getAI`, `getGenerativeModel`, and `generateContent`. It accepts a cloud result only when `response.inferenceSource` confirms that execution source. The local result identifies the Chrome Gemini Nano runtime without claiming a specific model revision.
 
-The cloud model is explicitly set to `gemini-3.5-flash-lite`. On-device execution uses the model installed by Chrome. The documented API lets Chrome select its installed Gemini Nano runtime. A supported Chrome build with the appropriate Gemini Nano 4 runtime is needed to verify the hackathon’s exact model requirement.
+PDF.js extracts selectable text locally. Prompts contain bounded page-labeled excerpts and treat PDF text as untrusted evidence. The result stores cited page IDs within the supplied excerpt set and removes emitted page markers that target pages outside it. A citation establishes the referenced page was supplied. Review the page to verify the claim.
 
-## Browser requirements
+See the [manual setup guide](MANUAL_SETUP_GUIDE.md) for browser preparation and live model verification.
 
-Firebase's Web documentation specifies Chrome desktop 139+ and Firebase JS SDK 12.5.0+ for on-device functionality. Follow its Prompt API flag instruction where applicable and use a secure context. Chrome currently documents at least 22 GB free storage on the profile volume and either more than 4 GB VRAM or 16 GB RAM with at least four CPU cores. The initial download needs a suitable connection. Confirm Chrome's runtime and model readiness on the demo system, including `chrome://on-device-internals` where available. Chrome on Android and iOS cannot provide this desktop model.
-
-## Prompt scope
-
-PDF.js extracts selectable page text in the browser. The app requests one result at a time and packages page-labeled excerpts as untrusted data. Questions rank blocks by keyword overlap. Summaries can sample across a long PDF. Page-specific tasks accept a page or an exact passage from it. The application budgets excerpt characters conservatively and tells users when a result relied on partial source text. These limits are application guardrails rather than measured model token limits. The local request declares English text input and output for dependable Chrome compatibility.
-
-[Firebase Web hybrid setup](https://firebase.google.com/docs/ai-logic/hybrid/web/get-started) · [Firebase inference modes and response source](https://firebase.google.com/docs/ai-logic/hybrid/web/configuration-options) · [Chrome Prompt API and hardware requirements](https://developer.chrome.com/docs/ai/prompt-api)
+[Chrome Prompt API](https://developer.chrome.com/docs/ai/prompt-api) · [Firebase AI Logic Web](https://firebase.google.com/docs/ai-logic/hybrid/web/get-started) · [Firebase result source](https://firebase.google.com/docs/ai-logic/hybrid/web/configuration-options)

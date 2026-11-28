@@ -1,6 +1,8 @@
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -31,6 +33,10 @@ def create_app() -> FastAPI:
     @app.get("/api/health", tags=["system"])
     def health() -> HealthResponse:
         return HealthResponse()
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, _error: RequestValidationError) -> JSONResponse:
+        return JSONResponse({"detail": "Invalid request. Check the expected fields and limits."}, status_code=422)
 
     app.include_router(document_router())
     return app

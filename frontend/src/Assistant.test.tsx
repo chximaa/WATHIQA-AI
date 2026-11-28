@@ -6,11 +6,19 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Assistant } from './Assistant'
 
-const generate = vi.hoisted(() => vi.fn())
-vi.mock('./firebase', () => ({ firebase: {} }))
+const { generate, firebaseState } = vi.hoisted(() => ({
+  generate: vi.fn(),
+  firebaseState: { value: {} as object | null },
+}))
+vi.mock('./firebase', () => ({
+  get firebase() {
+    return firebaseState.value
+  },
+}))
 vi.mock('./hybridAI', () => ({
   generate,
   aiError: (error: Error) => error.message,
+  checkCitations: (text: string) => ({ text, evidence: [], removed: false }),
 }))
 vi.mock('./pdfText', () => ({
   readPdfText: async () => ({
@@ -22,6 +30,7 @@ vi.mock('./pdfText', () => ({
 
 afterEach(() => {
   vi.clearAllMocks()
+  firebaseState.value = {}
   cleanup()
 })
 
@@ -42,6 +51,7 @@ it('requires per-request cloud consent and resets it after submitting', async ()
           error: '',
           refresh: async () => 'available',
           download: async () => {},
+          cancelPreparation: () => {},
         }}
         addHistory={addHistory}
       />
@@ -61,7 +71,8 @@ it('requires per-request cloud consent and resets it after submitting', async ()
   expect(submit.disabled).toBe(true)
 })
 
-it('submits on-device first without consent and keeps a local result', async () => {
+it('submits a guest on-device request without Firebase configuration', async () => {
+  firebaseState.value = null
   const user = userEvent.setup()
   const addHistory = vi.fn().mockResolvedValue(undefined)
   generate.mockResolvedValue({ source: 'on_device', text: 'Mock on-device result' })
@@ -77,6 +88,7 @@ it('submits on-device first without consent and keeps a local result', async () 
           error: '',
           refresh: async () => 'available',
           download: async () => {},
+          cancelPreparation: () => {},
         }}
         addHistory={addHistory}
       />

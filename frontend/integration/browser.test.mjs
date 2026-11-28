@@ -106,7 +106,13 @@ test('production browser flow: upload, extract, compare, reload offline, and del
     await page.setViewportSize({ width: 390, height: 844 })
     await page.getByRole('button', { name: 'Open navigation' }).click()
     await page.getByRole('link', { name: 'Privacy Center' }).click()
-    await page.getByLabel('Block cloud AI on this browser').check()
+    const otherTab = await context.newPage()
+    await otherTab.goto(`${base}/app/privacy`)
+    const block = 'Block cloud AI on this browser'
+    await otherTab.getByRole('checkbox', { name: block, checked: false }).waitFor()
+    await page.getByLabel(block).check()
+    await otherTab.getByRole('checkbox', { name: block, checked: true }).waitFor()
+    await otherTab.close()
     await page.reload()
     assert.equal(await page.getByLabel('Block cloud AI on this browser').isChecked(), true)
 
@@ -116,6 +122,68 @@ test('production browser flow: upload, extract, compare, reload offline, and del
         return await window.LanguageModel.availability({ expectedInputs: [{ type: 'text', languages: ['en'] }], expectedOutputs: [{ type: 'text', languages: ['en'] }] })
       } catch { return 'unavailable' }
     }))
+  } finally {
+    await browser.close()
+  }
+})
+
+test('guest AI flow with a simulated Chrome Prompt API and protected Firebase history', { timeout: 40_000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.WATHIQA_CHROMIUM || '/usr/bin/chromium' })
+  const base = process.env.WATHIQA_QA_ORIGIN || 'http://127.0.0.1:4373'
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  const remoteRequests = []
+  const origin = new URL(base).origin
+  page.on('request', (request) => {
+    const target = new URL(request.url())
+    if ((target.protocol === 'http:' || target.protocol === 'https:') && target.origin !== origin) {
+      remoteRequests.push(target.origin)
+    }
+  })
+
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'LanguageModel', {
+        configurable: true,
+        value: {
+          availability: async () => 'available',
+          create: async () => ({
+            async prompt(input) {
+              if (!input.includes('Application deadline: 2026-12-12')) throw new Error('Missing PDF evidence')
+              return 'Deadline December 12 [p. 1]. Unsupported reference [p. 999].'
+            },
+            destroy() {},
+          }),
+        },
+      })
+    })
+    await page.goto(`${base}/app/documents`)
+    await page.getByLabel('Upload PDF').setInputFiles({
+      name: 'sample.pdf',
+      mimeType: 'application/pdf',
+      buffer: pdf('Application deadline: 2026-12-12'),
+    })
+    await page.getByRole('link', { name: /sample.pdf/ }).click()
+    await page.getByRole('link', { name: 'Analyze PDF' }).click()
+    await page.getByRole('button', { name: 'Extract text in browser' }).click()
+    await page.getByLabel('Execution preference').selectOption('local')
+    await page.getByRole('button', { name: 'Generate', exact: true }).click()
+    await page.getByText('On-device AI', { exact: true }).waitFor()
+    await page.getByText('References to pages outside the supplied excerpts were removed.').waitFor()
+    assert.equal(await page.getByText(/\[p\. 999\]/).count(), 0)
+    await page.getByRole('link', { name: 'History', exact: true }).click()
+    await page.getByText(/Concise summary · sample.pdf/).waitFor()
+    await page.getByRole('link', { name: 'Privacy Center', exact: true }).click()
+    await page.getByRole('button', { name: 'Clear browser history', exact: true }).click()
+    await page.getByRole('button', { name: 'Delete browser history', exact: true }).click()
+    await page.getByText('Browser history cleared.').waitFor()
+    await page.getByRole('link', { name: 'History', exact: true }).click()
+    await page.getByText(/No saved analyses yet/).waitFor()
+
+    await page.goto(`${base}/app/history/firebase`)
+    await page.waitForURL('**/app/settings')
+    await page.getByRole('heading', { name: 'Settings' }).waitFor()
+    assert.deepEqual([...new Set(remoteRequests)], [])
   } finally {
     await browser.close()
   }

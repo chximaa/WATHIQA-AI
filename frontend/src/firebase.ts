@@ -4,14 +4,23 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-ch
 import { getAuth } from 'firebase/auth'
 
 const options = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID as string | undefined,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim(),
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim(),
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim(),
+  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim(),
 }
-const siteKey = import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY as string | undefined
+const siteKey = import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY?.trim()
 
-export const firebaseConfigured = Object.values(options).every(Boolean) && Boolean(siteKey)
+export const firebaseConfigured = Boolean(
+  options.apiKey &&
+  options.authDomain &&
+  /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(options.authDomain) &&
+  options.projectId &&
+  /^[a-z0-9][a-z0-9-]+$/.test(options.projectId) &&
+  options.appId &&
+  /^1:\d+:web:[\da-f]+$/i.test(options.appId) &&
+  siteKey,
+)
 export const firebasePartial = [...Object.values(options), siteKey].some(Boolean) && !firebaseConfigured
 
 function createFirebase() {
@@ -36,16 +45,17 @@ function createFirebase() {
 export const firebase = createFirebase()
 
 export async function cloudFeatureEnabled(app: FirebaseApp): Promise<boolean> {
-  const { fetchAndActivate, getBoolean, getRemoteConfig, isSupported } =
+  const { ensureInitialized, fetchAndActivate, getValue, getRemoteConfig, isSupported } =
     await import('firebase/remote-config')
-  if (!(await isSupported())) return true
+  if (!(await isSupported())) return false
   const config = getRemoteConfig(app)
   config.defaultConfig = { cloud_ai_enabled: true }
   config.settings.fetchTimeoutMillis = 4_000
+  await ensureInitialized(config)
   try {
     await fetchAndActivate(config)
   } catch {
     // Activated configuration and local defaults remain available offline.
   }
-  return getBoolean(config, 'cloud_ai_enabled')
+  return getValue(config, 'cloud_ai_enabled').asString() === 'true'
 }

@@ -7,7 +7,7 @@ service cloud.firestore {
 
     match /users/{uid}/analysis_history/{id} {
       allow read, delete: if owns(uid);
-      allow create: if owns(uid) && validHistory();
+      allow create: if owns(uid) && id.matches('^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') && validHistory();
     }
 
     function validHistory() {

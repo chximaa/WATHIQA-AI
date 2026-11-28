@@ -5,8 +5,10 @@ import { DocumentSelect } from './DocumentTools'
 import { Button } from './components/ui/button'
 import { tasks, preparePrompt } from './aiPrompt'
 import type { Task } from './aiPrompt'
-import { aiError, checkLocalAvailability, downloadLocalModel, generate } from './hybridAI'
-import type { Availability, Preference } from './hybridAI'
+import { aiError, generate } from './hybridAI'
+import type { Preference } from './hybridAI'
+import { checkLocalAvailability, downloadLocalModel } from './services/geminiNano'
+import type { Availability } from './services/geminiNano'
 import type { StoredDocument } from './documents'
 import type { PdfText } from './pdfText'
 import type { Entry } from './history'
@@ -24,6 +26,7 @@ export function useAiAvailability() {
   const [availability, setAvailability] = useState<Availability>()
   const [progress, setProgress] = useState<number>()
   const [error, setError] = useState('')
+  const preparation = useRef<AbortController>(null)
   useEffect(() => {
     let active = true
     void checkLocalAvailability().then((value) => {
@@ -31,6 +34,7 @@ export function useAiAvailability() {
     })
     return () => {
       active = false
+      preparation.current?.abort()
     }
   }, [])
 
@@ -41,19 +45,30 @@ export function useAiAvailability() {
   }
 
   async function download() {
+    if (preparation.current) return
+    const request = new AbortController()
+    preparation.current = request
     setError('')
     setProgress(0)
     try {
-      await downloadLocalModel(setProgress)
+      await downloadLocalModel(availability, setProgress, request.signal)
     } catch (cause) {
-      setError(aiError(cause))
+      if (!request.signal.aborted) setError(aiError(cause))
     } finally {
       await refresh()
+      preparation.current = null
       setProgress(undefined)
     }
   }
 
-  return { availability, progress, error, refresh, download }
+  return {
+    availability,
+    progress,
+    error,
+    refresh,
+    download,
+    cancelPreparation: () => preparation.current?.abort(),
+  }
 }
 
 interface Settings {
@@ -83,9 +98,13 @@ export function Assistant({
                 : 'Checking on-device model availability…'}
             </p>
             {settings.local.progress !== undefined ? (
-              <progress max={1} value={settings.local.progress} aria-label="On-device model download" />
+              <div className="inline-actions">
+                <progress max={1} value={settings.local.progress} aria-label="On-device model download" />
+                <Button variant="secondary" onClick={settings.local.cancelPreparation}>
+                  Cancel preparation
+                </Button>
+              </div>
             ) : (
-              firebase &&
               (settings.local.availability === 'downloadable' ||
                 settings.local.availability === 'downloading') && (
                 <Button variant="secondary" onClick={() => void settings.local.download()}>
@@ -101,9 +120,7 @@ export function Assistant({
           </div>
         </div>
         {!firebase && (
-          <p>
-            Firebase AI Logic is awaiting configuration. You can still extract and read text in your browser.
-          </p>
+          <p>Guest mode supports browser extraction and on-device AI on compatible Chrome devices.</p>
         )}
         {documents.length === 0 && (
           <p>
@@ -140,7 +157,11 @@ function AssistantDocument({
   const active = useRef<AbortController>(null)
   const choice = tasks[task]
   const cloudOnly = choice.cloud || preference === 'cloud'
-  const needsCloudAuth = cloudOnly && (!cloudEnabled || !uid || !consent)
+  const needsCloudAuth = cloudOnly && (!firebase || !cloudEnabled || !uid || !consent)
+  const hasAvailablePath = cloudOnly
+    ? !needsCloudAuth
+    : local.availability === 'available' ||
+      (preference === 'automatic' && Boolean(firebase && cloudEnabled && uid && consent))
   const selected = pdf?.pages.find((candidate) => candidate.number === page)
   const previewPages = pdf?.pages.filter((candidate) => candidate.text)
   const hasText = Boolean(previewPages?.length)
@@ -209,11 +230,15 @@ function AssistantDocument({
           uid,
         },
         controller.signal,
+        prepared.coverage,
       )
       if (controller.signal.aborted) return
       const entry: Entry = {
         id: crypto.randomUUID(),
-        createdAt: Date.now(),
+        createdAt: inference.createdAt,
+        model: inference.model,
+        evidence: inference.evidence,
+        removedCitations: inference.removed,
         documentName: item.name,
         ownerUid: uid ?? null,
         task,
@@ -315,6 +340,7 @@ function AssistantDocument({
                     }}
                   >
                     <option value="automatic">On-device first</option>
+                    <option value="local">On-device only</option>
                     <option value="cloud">Cloud only</option>
                   </select>
                 </label>
@@ -368,7 +394,7 @@ function AssistantDocument({
                   />
                 </label>
               )}
-              {firebase && cloudEnabled && uid && (
+              {firebase && cloudEnabled && uid && (cloudOnly || preference !== 'local') && (
                 <label className="consent-box">
                   <input
                     type="checkbox"
@@ -396,7 +422,7 @@ function AssistantDocument({
                 <p>Cloud AI is blocked in Privacy Center or project settings.</p>
               )}
               <div className="inline-actions">
-                <Button type="submit" disabled={!firebase || pending || needsCloudAuth}>
+                <Button type="submit" disabled={pending || !hasAvailablePath}>
                   {pending ? 'Generating…' : 'Generate'}
                 </Button>
                 {pending && (

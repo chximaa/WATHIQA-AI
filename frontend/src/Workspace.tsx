@@ -22,7 +22,7 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react'
-import { Link, NavLink, Route, Routes, useLocation, useParams } from 'react-router'
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useParams } from 'react-router'
 import { Brand } from './components/Brand'
 import { Button } from './components/ui/button'
 import { Account } from './Account'
@@ -31,7 +31,8 @@ import { useAccount } from './useAccount'
 import { firebase, cloudFeatureEnabled } from './firebase'
 import { executionLabels, useHistory } from './history'
 import type { Entry } from './history'
-import type { Availability } from './hybridAI'
+import type { Availability } from './services/geminiNano'
+import { changeCloudBlock, cloudBlockKey, isCloudBlocked } from './cloudPrivacy'
 import { HistoryControls, HistoryView } from './HistoryView'
 import { tasks } from './aiPrompt'
 import { ComparisonWorkspace, ServerActivity, ServerExtraction } from './DocumentTools'
@@ -183,15 +184,15 @@ interface SystemStatus {
 }
 
 function SystemPanel({ connection, retry, availability, last }: SystemStatus) {
-  const modelStatus = !firebase
-    ? 'Unavailable'
-    : !availability
-      ? 'Checking availability'
-      : availability === 'available'
-        ? 'Chrome model ready'
-        : availability === 'downloadable' || availability === 'downloading'
-          ? 'Model download needed'
-          : 'No Chrome model'
+  const modelStatus = !availability
+    ? 'Checking availability'
+    : availability === 'available'
+      ? 'Chrome model ready'
+      : availability === 'downloadable' || availability === 'downloading'
+        ? 'Model download needed'
+        : firebase
+          ? 'No Chrome model'
+          : 'Unavailable'
   return (
     <section className="panel system-panel" aria-label="System status">
       <div className="panel-heading">
@@ -397,12 +398,14 @@ function Privacy({
   history,
   blocked,
   setBlocked,
+  privacyError,
   uid,
 }: {
   library: Library
   history: ReturnType<typeof useHistory>
   blocked: boolean
   setBlocked: (value: boolean) => void
+  privacyError: string
   uid?: string
 }) {
   const [confirmClear, setConfirmClear] = useState(false)
@@ -439,6 +442,11 @@ function Privacy({
             <input type="checkbox" checked={blocked} onChange={(event) => setBlocked(event.target.checked)} />
             <span>Block cloud AI on this browser</span>
           </label>
+          {privacyError && (
+            <p role="alert" className="error-message">
+              {privacyError}
+            </p>
+          )}
           {history.entries[0] && <p>Latest execution: {executionLabels[history.entries[0].source]}.</p>}
         </section>
       </div>
@@ -495,13 +503,22 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
   const local = useAiAvailability()
   const uid = account.user?.uid
   const [remoteCloud, setRemoteCloud] = useState(false)
-  const [blocked, setBlocked] = useState(() => {
-    try {
-      return localStorage.getItem('wathiqa-cloud-blocked') === 'true'
-    } catch {
-      return false
+  const [blocked, setBlocked] = useState(isCloudBlocked)
+  const [privacyError, setPrivacyError] = useState('')
+  function saveCloudBlock(value: boolean) {
+    const saved = changeCloudBlock(value)
+    setBlocked(isCloudBlocked())
+    setPrivacyError(
+      saved ? '' : 'Browser storage could not save this change. Cloud AI is blocked in this tab.',
+    )
+  }
+  useEffect(() => {
+    const read = (event: StorageEvent) => {
+      if (event.key === cloudBlockKey || event.key === null) setBlocked(isCloudBlocked())
     }
-  })
+    window.addEventListener('storage', read)
+    return () => window.removeEventListener('storage', read)
+  }, [])
   useEffect(() => {
     if (!firebase || !uid) return
     let active = true
@@ -522,13 +539,6 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
       window.removeEventListener('online', check)
     }
   }, [uid])
-  useEffect(() => {
-    try {
-      localStorage.setItem('wathiqa-cloud-blocked', String(blocked))
-    } catch {
-      /* session only */
-    }
-  }, [blocked])
   const settings = {
     documents: library.documents,
     uid,
@@ -690,13 +700,32 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
               }
             />
             <Route
+              path="history/firebase"
+              element={
+                account.loading ? (
+                  <p role="status">Checking your account…</p>
+                ) : uid ? (
+                  <>
+                    <PageHeading
+                      title="Firebase history"
+                      description="Manage metadata synced by this account."
+                    />
+                    <HistoryView key={uid} history={history} uid={uid} cloudOnly />
+                  </>
+                ) : (
+                  <Navigate to="/app/settings" replace />
+                )
+              }
+            />
+            <Route
               path="privacy"
               element={
                 <Privacy
                   library={library}
                   history={history}
                   blocked={blocked}
-                  setBlocked={setBlocked}
+                  setBlocked={saveCloudBlock}
+                  privacyError={privacyError}
                   uid={uid}
                 />
               }

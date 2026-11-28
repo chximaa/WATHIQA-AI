@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
+import { checkCitations } from './hybridAI'
 import { tasks } from './aiPrompt'
 import { Button } from './components/ui/button'
 import { clearCloudHistory, executionLabels, loadCloudHistory, syncHistory } from './history'
@@ -8,22 +9,25 @@ import { firebase } from './firebase'
 
 export function Result({ entry }: { entry: Entry }) {
   const [checked, setChecked] = useState<number[]>([])
+  const citations = checkCitations(entry.text, entry.coverage)
   const checklist =
-    entry.task === 'checklist' && entry.text.split(/\r?\n/).some((line) => /^\s*[-*]\s*\[ \]\s+/.test(line))
-  const cited = [...new Set([...entry.text.matchAll(/\[p\.\s*(\d+)\]/gi)].map((match) => Number(match[1])))]
-  const invalid = cited.filter((item) => !entry.coverage.includes(item))
+    entry.task === 'checklist' &&
+    citations.text.split(/\r?\n/).some((line) => /^\s*[-*]\s*\[ \]\s+/.test(line))
   return (
     <div className="tool-result">
       <p>
         <span className="mini-tag">{executionLabels[entry.source]}</span>
+        {entry.model && <> · {entry.model}</>}
       </p>
       {entry.partial && (
         <p>The request used partial source text. Review the original PDF for omitted material.</p>
       )}
-      {invalid.length > 0 && <p role="status">Unverified page references: {invalid.join(', ')}.</p>}
+      {(entry.removedCitations || citations.removed) && (
+        <p role="status">References to pages outside the supplied excerpts were removed.</p>
+      )}
       {checklist ? (
         <div className="checklist">
-          {entry.text.split(/\r?\n/).map((line, index) => {
+          {citations.text.split(/\r?\n/).map((line, index) => {
             const item = /^\s*[-*]\s*\[ \]\s+(.*)/.exec(line)
             if (!item) return line.trim() ? <p key={index}>{line}</p> : null
             return (
@@ -44,17 +48,26 @@ export function Result({ entry }: { entry: Entry }) {
           })}
         </div>
       ) : (
-        <p className="preserve-text">{entry.text}</p>
+        <p className="preserve-text">{citations.text}</p>
       )}
       <details>
         <summary>Source pages in the request</summary>
+        {citations.evidence.length > 0 && <p>Cited pages {citations.evidence.join(', ')}</p>}
         <p>{entry.coverage.join(', ')}</p>
       </details>
     </div>
   )
 }
 
-export function HistoryView({ history, uid }: { history: ReturnType<typeof useHistory>; uid?: string }) {
+export function HistoryView({
+  history,
+  uid,
+  cloudOnly = false,
+}: {
+  history: ReturnType<typeof useHistory>
+  uid?: string
+  cloudOnly?: boolean
+}) {
   const [cloudItems, setCloudItems] = useState<Awaited<ReturnType<typeof loadCloudHistory>>>()
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
@@ -77,51 +90,52 @@ export function HistoryView({ history, uid }: { history: ReturnType<typeof useHi
 
   return (
     <div className="stack">
-      <section className="panel detail-panel">
-        <h2>Saved in this browser</h2>
-        {history.error && <p role="alert">{history.error}</p>}
-        {history.loading ? (
-          <p role="status">Loading local history…</p>
-        ) : history.entries.length === 0 ? (
-          <p>
-            No saved analyses yet.{' '}
-            <Link className="text-link" to="/app/assistant">
-              Open AI Assistant
-            </Link>
-          </p>
-        ) : (
-          history.entries.map((entry) => (
-            <details key={entry.id}>
-              <summary>
-                {tasks[entry.task].label} · {entry.documentName} ·{' '}
-                {new Date(entry.createdAt).toLocaleDateString()}
-              </summary>
-              <Result entry={entry} />
-              {uid && entry.ownerUid === uid && (
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    void send(async () => {
-                      await syncHistory(entry, uid)
-                      setCloudItems(await loadCloudHistory(uid))
-                      setStatus('Analysis metadata synced.')
-                    })
-                  }
-                >
-                  Sync metadata to Firebase
-                </Button>
-              )}
-            </details>
-          ))
-        )}
-        {status && <p role="status">{status}</p>}
-        {error && (
-          <p role="alert" className="error-message">
-            {error}
-          </p>
-        )}
-      </section>
+      {!cloudOnly && (
+        <section className="panel detail-panel">
+          <h2>Saved in this browser</h2>
+          {history.error && <p role="alert">{history.error}</p>}
+          {history.loading ? (
+            <p role="status">Loading local history…</p>
+          ) : history.entries.length === 0 ? (
+            <p>
+              No saved analyses yet.{' '}
+              <Link className="text-link" to="/app/assistant">
+                Open AI Assistant
+              </Link>
+            </p>
+          ) : (
+            history.entries.map((entry) => (
+              <details key={entry.id}>
+                <summary>
+                  {tasks[entry.task].label} · {entry.documentName} ·{' '}
+                  {new Date(entry.createdAt).toLocaleDateString()}
+                </summary>
+                <Result entry={entry} />
+                {uid && entry.ownerUid === uid && (
+                  <Button
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      void send(async () => {
+                        await syncHistory(entry, uid)
+                        setStatus('Analysis metadata synced.')
+                      })
+                    }
+                  >
+                    Sync metadata to Firebase
+                  </Button>
+                )}
+              </details>
+            ))
+          )}
+          {status && <p role="status">{status}</p>}
+          {error && (
+            <p role="alert" className="error-message">
+              {error}
+            </p>
+          )}
+        </section>
+      )}
       {firebase && (
         <section className="panel detail-panel">
           <h2>Firebase history</h2>
@@ -129,7 +143,13 @@ export function HistoryView({ history, uid }: { history: ReturnType<typeof useHi
             Synced records contain the task type, execution source, and sync time. PDF names, excerpts,
             prompts, and responses stay in this browser.
           </p>
-          {uid ? (
+          {uid && !cloudOnly ? (
+            <p>
+              <Link className="text-link" to="/app/history/firebase">
+                Open Firebase history
+              </Link>
+            </p>
+          ) : uid ? (
             <Button
               variant="secondary"
               disabled={busy}

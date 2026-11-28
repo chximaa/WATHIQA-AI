@@ -5,7 +5,7 @@
 3. In Firebase AI Logic, select the **Gemini Developer API** provider. Finish the Firebase console setup and confirm access to `gemini-3.5-flash-lite` and suitable quota. Configure the AI Logic quota for the intended demo traffic.
 4. Register the Web app with **App Check** using **reCAPTCHA Enterprise**. Create a website site key with the intended domains, register it against this Web app, and configure enforcement for Firebase AI Logic and Cloud Firestore after verifying real attestation. Review Firebase Authentication’s App Check availability for your project before enabling enforcement there.
 5. Copy `frontend/.env.example` to `frontend/.env.local` and populate the Web app values. Leave `VITE_FIREBASE_APP_CHECK_DEBUG=false` for production.
-6. In Remote Config, optionally publish a Boolean `cloud_ai_enabled`. The app defaults to true when no value is available. The parameter is a client feature control. App Check, provider quotas, and Firestore rules are configured independently.
+6. In Remote Config, optionally publish a Boolean `cloud_ai_enabled`. The app defaults to true after successful Remote Config initialization. An invalid value or an unsupported Remote Config runtime blocks cloud use. The parameter is a client feature control. App Check, provider quotas, and Firestore rules are configured independently.
 7. Deploy the rules from the repository root and verify owner isolation on the target project with a test account.
 
 ```sh

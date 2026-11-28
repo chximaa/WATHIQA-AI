@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InferenceMode } from 'firebase/ai'
-import { checkLocalAvailability, chooseMode, downloadLocalModel, generate } from './hybridAI'
+import { chooseMode, generate } from './hybridAI'
 
 const sdk = vi.hoisted(() => ({
   getAI: vi.fn(),
   getModel: vi.fn(),
   generate: vi.fn(),
-  initialize: vi.fn(),
   token: vi.fn(),
+  local: vi.fn(),
   auth: { currentUser: { uid: 'owner' } as { uid: string } | null },
 }))
 
@@ -18,6 +18,7 @@ vi.mock('firebase/ai', async (original) => ({
 }))
 vi.mock('firebase/app-check', () => ({ getToken: sdk.token }))
 vi.mock('./firebase', () => ({ firebase: { app: {}, appCheck: {}, auth: sdk.auth } }))
+vi.mock('./services/geminiNano', () => ({ promptNano: sdk.local }))
 
 const base = {
   preference: 'automatic',
@@ -32,89 +33,100 @@ const base = {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  sdk.auth.currentUser = { uid: 'owner' }
-  sdk.getModel.mockReturnValue({ generateContent: sdk.generate, initializeDeviceModel: sdk.initialize })
-  sdk.token.mockResolvedValue({ token: 'unit-test-only' })
   vi.stubGlobal('navigator', { onLine: true })
+  const settings = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => settings.get(key),
+    setItem: (key: string, value: string) => settings.set(key, value),
+  })
+  sdk.auth.currentUser = { uid: 'owner' }
+  sdk.getModel.mockReturnValue({ generateContent: sdk.generate })
+  sdk.token.mockResolvedValue({ token: 'unit-test-only' })
+  sdk.local.mockResolvedValue('Local answer [p. 2]. Bad reference [p. 99].')
+  sdk.generate.mockResolvedValue({
+    response: { text: () => 'Cloud answer [p. 2].', inferenceSource: 'in_cloud' },
+  })
 })
 afterEach(() => vi.unstubAllGlobals())
 
-describe('Firebase AI boundary (mocked SDK)', () => {
-  it('reads actual browser availability and handles unsupported APIs', async () => {
-    vi.stubGlobal('LanguageModel', { availability: vi.fn().mockResolvedValue('available') })
-    await expect(checkLocalAvailability()).resolves.toBe('available')
-    vi.stubGlobal('LanguageModel', undefined)
-    await expect(checkLocalAvailability()).resolves.toBe('unavailable')
-  })
-
-  it('requests model initialization through the on-device Firebase SDK adapter', async () => {
-    const update = vi.fn()
-    await downloadLocalModel(update)
-    expect(sdk.getModel.mock.calls[0][1].mode).toBe(InferenceMode.ONLY_ON_DEVICE)
-    expect(sdk.initialize).toHaveBeenCalledWith(update)
-  })
-
-  it('uses ONLY_ON_DEVICE with no consent even when online', async () => {
-    sdk.generate.mockResolvedValue({ response: { text: () => 'Mock result', inferenceSource: 'on_device' } })
-    const outcome = await generate('prompt', base, new AbortController().signal)
-    expect(outcome.source).toBe('on_device')
-    expect(sdk.getModel.mock.calls[0][1].mode).toBe(InferenceMode.ONLY_ON_DEVICE)
-    expect(sdk.token).not.toHaveBeenCalled()
-    expect(() => chooseMode({ ...base, availability: 'unavailable' })).toThrow('unavailable')
-  })
-
-  it('uses SDK hybrid fallback only with consent and reports the observed cloud source', async () => {
-    sdk.generate.mockResolvedValue({
-      response: { text: () => 'Mock cloud result', inferenceSource: 'in_cloud' },
+describe('AI routing and privacy boundaries (mocked engines)', () => {
+  it('runs an installed local model in guest mode offline and keeps only supplied page citations', async () => {
+    const outcome = await generate(
+      'prompt',
+      { ...base, uid: undefined, signedIn: false, online: false },
+      new AbortController().signal,
+      [2],
+    )
+    expect(outcome).toMatchObject({
+      source: 'on_device',
+      evidence: [2],
+      removed: true,
+      model: 'Chrome Gemini Nano',
     })
+    expect(outcome.text).not.toContain('[p. 99]')
+    expect(sdk.getAI).not.toHaveBeenCalled()
+    expect(sdk.token).not.toHaveBeenCalled()
+  })
+
+  it('keeps compatible requests local even when cloud was approved and never retries a local model failure in the cloud', async () => {
+    sdk.local.mockRejectedValue(new Error('Local model failed'))
+    await expect(
+      generate('prompt', { ...base, consent: true }, new AbortController().signal),
+    ).rejects.toThrow('Local model failed')
+    expect(sdk.getAI).not.toHaveBeenCalled()
+  })
+
+  it('uses verified cloud only when explicitly requested or preauthorized with no available local model', async () => {
     const outcome = await generate(
       'prompt',
       { ...base, consent: true, availability: 'unavailable' },
       new AbortController().signal,
+      [2],
     )
-    expect(outcome.source).toBe('in_cloud')
-    expect(sdk.getModel.mock.calls[0][1]).toMatchObject({
-      mode: InferenceMode.PREFER_ON_DEVICE,
-      inCloudParams: { model: 'gemini-3.5-flash-lite' },
-    })
-    expect(sdk.token).toHaveBeenCalledOnce()
+    expect(outcome).toMatchObject({ source: 'in_cloud', evidence: [2], model: 'gemini-3.5-flash-lite' })
+    expect(sdk.getModel.mock.calls[0][1].mode).toBe(InferenceMode.ONLY_IN_CLOUD)
+    expect(sdk.local).not.toHaveBeenCalled()
+    expect(chooseMode({ ...base, consent: true, preference: 'cloud' })).toBe('in_cloud')
   })
 
-  it('supports explicit cloud mode and stops when App Check fails', async () => {
-    expect(chooseMode({ ...base, consent: true, preference: 'cloud' })).toBe(InferenceMode.ONLY_IN_CLOUD)
-    expect(() => chooseMode({ ...base, preference: 'cloud' })).toThrow('consent')
-    sdk.token.mockRejectedValue(new Error('No token'))
+  it('rejects unknown execution source and unavailable paths', async () => {
+    sdk.generate.mockResolvedValueOnce({
+      response: { text: () => 'Unverified', inferenceSource: 'on_device' },
+    })
     await expect(
-      generate('prompt', { ...base, preference: 'cloud', consent: true }, new AbortController().signal),
-    ).rejects.toThrow('App Check')
+      generate('prompt', { ...base, consent: true, preference: 'cloud' }, new AbortController().signal),
+    ).rejects.toThrow('verify')
+    expect(() => chooseMode({ ...base, preference: 'cloud' })).toThrow('consent')
+    expect(() => chooseMode({ ...base, preference: 'cloud', online: false })).toThrow('internet')
+    expect(() =>
+      chooseMode({ ...base, consent: true, preference: 'local', availability: 'unavailable' }),
+    ).toThrow('unavailable')
+    expect(() => chooseMode({ ...base, availability: 'downloadable' })).toThrow('Prepare')
+  })
+
+  it('rejects failed attestation and a block added while attestation is pending', async () => {
+    sdk.token.mockRejectedValueOnce(new Error('No token'))
+    const options = { ...base, consent: true, preference: 'cloud' } as const
+    await expect(generate('prompt', options, new AbortController().signal)).rejects.toThrow('App Check')
+    sdk.token.mockImplementationOnce(async () => {
+      localStorage.setItem('wathiqa-cloud-blocked', 'true')
+      return { token: 'unit-test-only' }
+    })
+    await expect(generate('prompt', options, new AbortController().signal)).rejects.toThrow('browser privacy')
     expect(sdk.generate).not.toHaveBeenCalled()
   })
 
-  it('falls back to the installed local model when the connection or cloud permission is missing', () => {
-    expect(chooseMode({ ...base, consent: true, online: false })).toBe(InferenceMode.ONLY_ON_DEVICE)
-    expect(chooseMode({ ...base, consent: true, cloudEnabled: false })).toBe(InferenceMode.ONLY_ON_DEVICE)
-    expect(chooseMode({ ...base, consent: true, signedIn: false })).toBe(InferenceMode.ONLY_ON_DEVICE)
-    expect(() => chooseMode({ ...base, consent: true, online: false, availability: 'downloadable' })).toThrow(
-      'offline',
-    )
-    expect(() => chooseMode({ ...base, consent: true, online: false, preference: 'cloud' })).toThrow(
-      'internet',
-    )
-  })
-
-  it('rejects stale authorization, missing sources, cancellation and model errors', async () => {
+  it('rejects stale authorization, cancellation and empty or oversized prompts', async () => {
     sdk.auth.currentUser = { uid: 'another-user' }
     await expect(
-      generate('prompt', { ...base, consent: true }, new AbortController().signal),
+      generate('prompt', { ...base, consent: true, preference: 'cloud' }, new AbortController().signal),
     ).rejects.toThrow('session')
+    const controller = new AbortController()
+    controller.abort()
+    await expect(generate('prompt', base, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(generate('x'.repeat(12_001), base, new AbortController().signal)).rejects.toThrow('shorter')
+    await expect(generate('', base, new AbortController().signal)).rejects.toThrow('non-empty')
     expect(sdk.generate).not.toHaveBeenCalled()
-    const aborted = new AbortController()
-    aborted.abort()
-    await expect(generate('prompt', base, aborted.signal)).rejects.toMatchObject({ name: 'AbortError' })
-
-    sdk.generate.mockResolvedValueOnce({ response: { text: () => 'Mock result' } })
-    await expect(generate('prompt', base, new AbortController().signal)).rejects.toThrow('execution source')
-    sdk.generate.mockRejectedValueOnce(new Error('Model failed'))
-    await expect(generate('prompt', base, new AbortController().signal)).rejects.toThrow('Model failed')
+    expect(sdk.local).not.toHaveBeenCalled()
   })
 })

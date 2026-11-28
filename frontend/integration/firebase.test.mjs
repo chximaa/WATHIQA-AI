@@ -36,6 +36,7 @@ test('Firestore rules allow only owner access and strictly shaped analysis metad
     await assertFails(setDoc(doc(outsider, `${root}/${randomUUID()}`), payload))
     await assertFails(setDoc(doc(owner, `${root}/${randomUUID()}`), { ...payload, text: 'Sensitive content' }))
     await assertFails(setDoc(doc(owner, record), { ...payload, task: 'question' }))
+    await assertFails(setDoc(doc(owner, `${root}/confidential-filename`), payload))
     await assertSucceeds(deleteDoc(doc(owner, record)))
   } finally {
     await environment.cleanup()
@@ -61,12 +62,12 @@ test('Firebase Auth SDK registers, signs out and restores the correct identity o
   }
 })
 
-test('Real Firebase SDK constructs a hybrid model without making an inference request', async () => {
+test('Real Firebase SDK constructs the cloud-only model without making an inference request', async () => {
   const app = initializeApp({ apiKey: 'emulator-only', projectId, appId: '1:123456789:web:emulator' }, 'wathiqa-ai-sdk-test')
   try {
     const ai = getAI(app, { backend: new GoogleAIBackend() })
     const model = getGenerativeModel(ai, {
-      mode: InferenceMode.PREFER_ON_DEVICE,
+      mode: InferenceMode.ONLY_IN_CLOUD,
       inCloudParams: { model: 'gemini-3.5-flash-lite' },
     })
     assert.ok(model instanceof GenerativeModel)

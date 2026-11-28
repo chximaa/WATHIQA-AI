@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ExecutionSource, Task } from './aiPrompt'
+import { getToken } from 'firebase/app-check'
 import { firebase } from './firebase'
 import { storageQuery } from './storage'
 
@@ -9,6 +10,9 @@ export interface Entry {
   documentName: string
   ownerUid: string | null
   task: Task
+  model?: string
+  evidence?: number[]
+  removedCitations?: boolean
   source: ExecutionSource
   text: string
   coverage: number[]
@@ -59,6 +63,10 @@ async function cloud(uid: string) {
   const firestore = await import('firebase/firestore/lite')
   if (!firebase || firebase.auth.currentUser?.uid !== uid || !navigator.onLine) {
     throw new Error('Connect and sign in to manage Firebase history.')
+  }
+  await getToken(firebase.appCheck)
+  if (firebase.auth.currentUser?.uid !== uid || !navigator.onLine) {
+    throw new Error('The Firebase session changed. Sign in and retry.')
   }
   const db = firestore.getFirestore(firebase.app)
   return { ...firestore, db, records: firestore.collection(db, 'users', uid, 'analysis_history') }
