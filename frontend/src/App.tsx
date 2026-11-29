@@ -1,6 +1,9 @@
 import { Component, lazy, Suspense, useEffect } from 'react'
 import type { ReactNode } from 'react'
-import { Link, Route, Routes, useLocation } from 'react-router'
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router'
+import { AuthPage } from './AuthPage'
+import { AuthProvider } from './AuthProvider'
+import { useAccount } from './useAccount'
 import { Landing } from './Landing'
 import { useTheme } from './useWorkspace'
 const Workspace = lazy(() => import('./Workspace').then((module) => ({ default: module.Workspace })))
@@ -27,30 +30,48 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
   }
 }
 
-export function App() {
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { loading, user } = useAccount()
+  const location = useLocation()
+  if (loading)
+    return (
+      <main className="fatal-error" role="status">
+        Checking your session…
+      </main>
+    )
+  if (!user)
+    return <Navigate to="/auth?mode=login" replace state={{ from: location.pathname + location.search }} />
+  return children
+}
+
+function Routing() {
   const { theme, setTheme } = useTheme()
   const { pathname } = useLocation()
 
   useEffect(() => {
     window.scrollTo(0, 0)
-    if (!pathname.startsWith('/app')) document.title = 'WATHIQA AI — Document workspace'
+    if (!pathname.startsWith('/app') && pathname !== '/auth')
+      document.title = 'WATHIQA AI — Document workspace'
   }, [pathname])
 
   return (
     <Routes>
       <Route index element={<Landing />} />
+      <Route path="/auth" element={<AuthPage />} />
       <Route
         path="/app/*"
         element={
-          <Suspense
-            fallback={
-              <main className="fatal-error" role="status">
-                Opening workspace…
-              </main>
-            }
-          >
-            <Workspace theme={theme} toggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')} />
-          </Suspense>
+          <RequireAuth>
+            <Suspense
+              fallback={
+                <main className="fatal-error" role="status">
+                  Opening workspace…
+                </main>
+              }
+            >
+              <Workspace theme={theme} toggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')} />
+            </Suspense>
+          </RequireAuth>
         }
       />
       <Route
@@ -65,5 +86,13 @@ export function App() {
         }
       />
     </Routes>
+  )
+}
+
+export function App() {
+  return (
+    <AuthProvider>
+      <Routing />
+    </AuthProvider>
   )
 }

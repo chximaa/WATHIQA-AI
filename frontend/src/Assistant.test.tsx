@@ -41,7 +41,9 @@ it('requires per-request cloud consent and resets it after submitting', async ()
   render(
     <MemoryRouter>
       <Assistant
-        documents={[{ id: 'sample', pdf: new Blob(), name: 'guide.pdf', size: 0, addedAt: 0 }]}
+        documents={[
+          { id: 'sample', ownerUid: 'owner', pdf: new Blob(), name: 'guide.pdf', size: 0, addedAt: 0 },
+        ]}
         initialId="sample"
         uid="owner"
         cloudEnabled
@@ -79,7 +81,9 @@ it('submits a guest on-device request without Firebase configuration', async () 
   render(
     <MemoryRouter>
       <Assistant
-        documents={[{ id: 'sample', pdf: new Blob(), name: 'guide.pdf', size: 0, addedAt: 0 }]}
+        documents={[
+          { id: 'sample', ownerUid: 'owner', pdf: new Blob(), name: 'guide.pdf', size: 0, addedAt: 0 },
+        ]}
         initialId="sample"
         cloudEnabled={false}
         local={{

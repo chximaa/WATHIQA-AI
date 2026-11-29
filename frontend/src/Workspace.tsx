@@ -10,10 +10,12 @@ import {
   History,
   LayoutGrid,
   LockKeyhole,
+  LogOut,
   Menu,
   Moon,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -27,7 +29,8 @@ import { Brand } from './components/Brand'
 import { Button } from './components/ui/button'
 import { Account } from './Account'
 import { Assistant, useAiAvailability } from './Assistant'
-import { useAccount } from './useAccount'
+import { signOut } from 'firebase/auth'
+import { displayName, useAccount } from './useAccount'
 import { firebase, cloudFeatureEnabled } from './firebase'
 import { executionLabels, useHistory } from './history'
 import type { Entry } from './history'
@@ -75,7 +78,7 @@ function UploadPanel({ library }: { library: Library }) {
       <div className="panel-heading">
         <h2 id={title}>Upload a document</h2>
         <span className="mini-tag">
-          <LockKeyhole size={13} /> Browser storage
+          <LockKeyhole size={13} /> Private to you
         </span>
       </div>
       <div
@@ -121,7 +124,12 @@ function UploadPanel({ library }: { library: Library }) {
 
 function DocumentList({ library, recent = false }: { library: Library; recent?: boolean }) {
   const title = useId()
-  const items = recent ? library.documents.slice(0, 5) : library.documents
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const matches = needle
+    ? library.documents.filter((item) => item.name.toLowerCase().includes(needle))
+    : library.documents
+  const items = recent ? matches.slice(0, 5) : matches
 
   return (
     <section className="panel documents-panel" aria-labelledby={title}>
@@ -133,8 +141,22 @@ function DocumentList({ library, recent = false }: { library: Library; recent?: 
           </Link>
         )}
       </div>
+      {!recent && library.documents.length > 0 && (
+        <label className="library-search">
+          <Search size={17} aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            placeholder="Search your documents"
+            aria-label="Search your documents"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      )}
       {library.loading ? (
         <p className="empty-state">Loading your library…</p>
+      ) : items.length === 0 && needle ? (
+        <p className="empty-state">No documents match “{query.trim()}”.</p>
       ) : items.length === 0 ? (
         <div className="empty-state">
           <span className="empty-icon">
@@ -240,19 +262,22 @@ function SystemPanel({ connection, retry, availability, last }: SystemStatus) {
 function Dashboard({
   library,
   history,
+  name,
   ...system
-}: SystemStatus & { library: Library; history: ReturnType<typeof useHistory> }) {
+}: SystemStatus & { library: Library; history: ReturnType<typeof useHistory>; name: string }) {
   return (
     <>
       <section className="workspace-hero">
         <div>
           <span className="eyebrow">
-            <span /> DOCUMENT WORKSPACE
+            <span /> YOUR DASHBOARD
           </span>
-          <h1>Welcome to WATHIQA AI</h1>
+          <h1>
+            Welcome back, <em>{name}</em>
+          </h1>
           <p>
-            Bring your PDFs together in a private workspace.
-            <br className="desktop-br" /> Add a document to get started.
+            Your personal library of PDFs, kept private to your account.
+            <br className="desktop-br" /> Add a document or pick up where you left off.
           </p>
         </div>
         <div className="workspace-art" aria-hidden="true">
@@ -283,7 +308,7 @@ function Dashboard({
             </span>
             <div>
               <strong>{library.loading ? '…' : library.documents.length}</strong>
-              <span>PDFs saved in this browser</span>
+              <span>Documents in your library</span>
             </div>
           </div>
           <div className="activity-count">
@@ -292,7 +317,7 @@ function Dashboard({
             </span>
             <div>
               <strong>{history.loading ? '…' : history.entries.length}</strong>
-              <span>Analyses saved in this browser</span>
+              <span>Analyses in your history</span>
             </div>
           </div>
           {history.entries[0] && (
@@ -328,7 +353,7 @@ function DocumentPreview({ library }: { library: Library }) {
       <PageCard
         icon={Files}
         title="Document unavailable"
-        description="This PDF could not be found in this browser."
+        description="This PDF could not be found in your library."
       />
     )
   const url = preview?.file === document ? preview.url : undefined
@@ -337,7 +362,7 @@ function DocumentPreview({ library }: { library: Library }) {
     <>
       <PageHeading
         title={document.name}
-        description={`${formatSize(document.size)} · Stored in this browser`}
+        description={`${formatSize(document.size)} · Stored privately on this device`}
       />
       {url && (
         <section className="panel preview-panel">
@@ -422,8 +447,9 @@ function Privacy({
           </span>
           <h2>Browser storage</h2>
           <p>
-            PDFs are saved in IndexedDB for this site. Anyone with access to this browser profile can access
-            the same library.
+            PDFs are saved in IndexedDB for this site and kept separate for each signed-in account. They are
+            not encrypted, so anyone with access to this device’s browser profile could still read the raw
+            storage.
           </p>
           <Link className="text-link" to="/app/documents">
             Manage individual PDFs <ChevronRight size={16} />
@@ -452,7 +478,10 @@ function Privacy({
       </div>
       <section className="panel detail-panel storage-actions">
         <h2>Clear document library</h2>
-        <p>Remove every PDF saved to this workspace in this browser. Saved analyses can be cleared below.</p>
+        <p>
+          Remove every PDF in your library on this device. Other accounts’ libraries are not affected. Saved
+          analyses can be cleared below.
+        </p>
         {confirmClear ? (
           <div className="inline-actions" role="group" aria-label="Confirm library deletion">
             <Button
@@ -496,12 +525,23 @@ function AssistantRoute({ settings }: { settings: Parameters<typeof Assistant>[0
 }
 
 export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
-  const library = useDocuments()
-  const { connection, retry } = useApiHealth()
   const account = useAccount()
-  const history = useHistory()
-  const local = useAiAvailability()
   const uid = account.user?.uid
+  const library = useDocuments(uid)
+  const { connection, retry } = useApiHealth()
+  const history = useHistory(uid)
+  const local = useAiAvailability()
+  const name = account.user ? displayName(account.user) : ''
+  const [signingOut, setSigningOut] = useState(false)
+  async function logOut() {
+    if (!firebase) return
+    setSigningOut(true)
+    try {
+      await signOut(firebase.auth)
+    } catch {
+      setSigningOut(false)
+    }
+  }
   const [remoteCloud, setRemoteCloud] = useState(false)
   const [blocked, setBlocked] = useState(isCloudBlocked)
   const [privacyError, setPrivacyError] = useState('')
@@ -590,7 +630,7 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
           </span>
           <span>
             <strong>Private workspace</strong>
-            <small>PDFs stay in this browser</small>
+            <small>Only your account can see your PDFs</small>
           </span>
         </Link>
       </aside>
@@ -617,6 +657,12 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
                 Offline
               </span>
             )}
+            <span className="user-chip" title={account.user?.email ?? undefined}>
+              <span className="user-avatar" aria-hidden="true">
+                {name.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="user-name">{name}</span>
+            </span>
             <Button
               variant="ghost"
               className="theme-toggle"
@@ -624,6 +670,9 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
               onClick={toggleTheme}
             >
               <ThemeIcon size={20} />
+            </Button>
+            <Button variant="ghost" aria-label="Log out" disabled={signingOut} onClick={() => void logOut()}>
+              <LogOut size={19} />
             </Button>
           </div>
         </header>
@@ -640,6 +689,7 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
                 <Dashboard
                   library={library}
                   history={history}
+                  name={name}
                   connection={connection}
                   retry={retry}
                   availability={local.availability}
@@ -653,7 +703,7 @@ export function Workspace({ theme, toggleTheme }: WorkspaceProps) {
                 <>
                   <PageHeading
                     title="My Documents"
-                    description="Add PDFs to your library and open them on this device."
+                    description="Add PDFs to your personal library, then open, search, or delete them."
                   />
                   <div className="stack">
                     <UploadPanel library={library} />

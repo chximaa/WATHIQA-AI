@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ExecutionSource, Task } from './aiPrompt'
 import { getToken } from 'firebase/app-check'
 import { firebase } from './firebase'
-import { storageQuery } from './storage'
+import { deleteOwned, storageQuery } from './storage'
 
 export interface Entry {
   id: string
@@ -24,13 +24,19 @@ export const executionLabels: Record<ExecutionSource, string> = {
   in_cloud: 'Cloud AI',
 }
 
-export function useHistory() {
+export function useHistory(uid: string | undefined) {
   const [entries, setEntries] = useState<Entry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   useEffect(() => {
+    setEntries([])
+    if (!uid) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     let active = true
-    storageQuery<Entry[]>('history', 'readonly', (store) => store.getAll())
+    storageQuery<Entry[]>('history', 'readonly', (store) => store.index('ownerUid').getAll(uid))
       .then((items) => {
         if (active) setEntries(items.sort((a, b) => b.createdAt - a.createdAt))
       })
@@ -43,7 +49,7 @@ export function useHistory() {
     return () => {
       active = false
     }
-  }, [])
+  }, [uid])
   return {
     entries,
     loading,
@@ -53,7 +59,7 @@ export function useHistory() {
       setEntries((previous) => [entry, ...previous])
     },
     async clear() {
-      await storageQuery('history', 'readwrite', (store) => store.clear())
+      if (uid) await deleteOwned('history', uid)
       setEntries([])
     },
   }

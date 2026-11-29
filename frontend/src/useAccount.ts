@@ -1,21 +1,19 @@
-import { useEffect, useState } from 'react'
-import { onAuthStateChanged } from 'firebase/auth'
-import type { User } from 'firebase/auth'
-import { firebase } from './firebase'
+import { useContext } from 'react'
+import { AuthContext } from './authContext'
 
 export function useAccount() {
-  const [account, setAccount] = useState<{ loading: boolean; user: User | null; error: string }>({
-    loading: Boolean(firebase),
-    user: null,
-    error: '',
-  })
-  useEffect(() => {
-    if (!firebase) return
-    return onAuthStateChanged(
-      firebase.auth,
-      (user) => setAccount({ loading: false, user, error: '' }),
-      () => setAccount({ loading: false, user: null, error: 'Unable to read your Firebase session.' }),
-    )
-  }, [])
+  const account = useContext(AuthContext)
+  if (!account) throw new Error('useAccount must be used inside AuthProvider.')
   return account
+}
+
+/** The name shown in the greeting: the profile name, else the email's local part. */
+export function displayName(user: { displayName: string | null; email: string | null }) {
+  const name = user.displayName?.trim()
+  if (name) return name
+  const local = user.email
+    ?.split('@')[0]
+    ?.replace(/[._-]+/g, ' ')
+    .trim()
+  return local ? local.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()) : 'there'
 }

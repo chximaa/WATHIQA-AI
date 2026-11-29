@@ -3,17 +3,23 @@ import { apiOrigin } from './documentApi'
 import { clearDocuments, listDocuments, removeDocument, saveDocument } from './documents'
 import type { StoredDocument } from './documents'
 
-export function useDocuments() {
+export function useDocuments(uid: string | undefined) {
   const [documents, setDocuments] = useState<StoredDocument[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    setDocuments([])
+    if (!uid) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     let active = true
-    async function load() {
+    async function load(owner: string) {
       try {
-        const saved = await listDocuments()
+        const saved = await listDocuments(owner)
         if (active) setDocuments(saved)
       } catch {
         if (active) setError('The document library could not be loaded. Check your browser storage settings.')
@@ -21,17 +27,18 @@ export function useDocuments() {
         if (active) setLoading(false)
       }
     }
-    void load()
+    void load(uid)
     return () => {
       active = false
     }
-  }, [])
+  }, [uid])
 
-  async function change(operation: () => Promise<void>, fallback: string) {
+  async function change(operation: (owner: string) => Promise<void>, fallback: string) {
+    if (!uid) return
     setBusy(true)
     setError('')
     try {
-      await operation()
+      await operation(uid)
     } catch (cause) {
       setError(cause instanceof Error && !(cause instanceof DOMException) ? cause.message : fallback)
     } finally {
@@ -45,18 +52,18 @@ export function useDocuments() {
     busy: busy || loading,
     error,
     add: (file: File) =>
-      change(async () => {
-        const item = await saveDocument(file)
+      change(async (owner) => {
+        const item = await saveDocument(file, owner)
         setDocuments((previous) => [item, ...previous])
       }, 'Unable to save your PDF. Check available browser storage.'),
     remove: (id: string) =>
-      change(async () => {
-        await removeDocument(id)
+      change(async (owner) => {
+        await removeDocument(id, owner)
         setDocuments((previous) => previous.filter((item) => item.id !== id))
       }, 'Unable to delete this document.'),
     clear: () =>
-      change(async () => {
-        await clearDocuments()
+      change(async (owner) => {
+        await clearDocuments(owner)
         setDocuments([])
       }, 'Unable to clear the document library.'),
   }

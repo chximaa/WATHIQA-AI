@@ -2,6 +2,7 @@ import { Cloud, Cpu, FileText, Files, LockKeyhole, ScanLine, ShieldCheck } from 
 import { motion, useReducedMotion } from 'framer-motion'
 import { Link } from 'react-router'
 import { Brand } from './components/Brand'
+import { useAccount } from './useAccount'
 
 const features = [
   {
@@ -23,6 +24,7 @@ const features = [
 
 export function Landing() {
   const reducedMotion = useReducedMotion()
+  const { user } = useAccount()
 
   return (
     <div className="landing">
@@ -37,9 +39,22 @@ export function Landing() {
             <a href="#hybrid">Hybrid AI</a>
             <a href="#privacy">Privacy</a>
           </nav>
-          <Link className="button button-secondary" to="/app">
-            Open workspace
-          </Link>
+          <div className="nav-actions">
+            {user ? (
+              <Link className="button button-primary" to="/app">
+                Go to dashboard
+              </Link>
+            ) : (
+              <>
+                <Link className="button button-ghost" to="/auth?mode=login">
+                  Log in
+                </Link>
+                <Link className="button button-primary" to="/auth?mode=signup">
+                  Sign up
+                </Link>
+              </>
+            )}
+          </div>
         </div>
       </header>
       <main id="main">
@@ -60,8 +75,8 @@ export function Landing() {
                 analysis.
               </p>
               <div className="hero-actions">
-                <Link className="button button-primary" to="/app">
-                  Open workspace
+                <Link className="button button-primary" to={user ? '/app' : '/auth?mode=signup'}>
+                  {user ? 'Go to dashboard' : 'Get started'}
                 </Link>
                 <a className="button button-secondary" href="#hybrid">
                   Explore hybrid AI
